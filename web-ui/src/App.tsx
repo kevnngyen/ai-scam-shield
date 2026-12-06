@@ -17,7 +17,7 @@ interface ToastState {
   message: string;
 }
 
-const API_URL = "http://localhost:3000/api/analyze";
+const API_URL = `${import.meta.env.VITE_API_URL || ""}/api/analyze`;
 const REQUEST_TIMEOUT_MS = 45_000;
 const AI_UNAVAILABLE_CODE = "AI_SCAN_UNAVAILABLE";
 

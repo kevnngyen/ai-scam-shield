@@ -1,6 +1,8 @@
 import "dotenv/config";
 import cors from "cors";
 import express from "express";
+import fs from "node:fs";
+import path from "node:path";
 import OpenAI from "openai";
 import Tesseract from "tesseract.js";
 import { runs, tasks } from "@trigger.dev/sdk";
@@ -172,45 +174,53 @@ app.post("/api/analyze", async (req, res) => {
       });
     }
 
-    try {
-      const handle = await tasks.trigger("analyze-suspicious-message", {
-        message: messageText,
-        channel,
-      });
-
-      const deadline = Date.now() + WORKFLOW_TIMEOUT_MS;
-      let run = await runs.retrieve(handle.id);
-
-      while (!run.isCompleted && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, WORKFLOW_POLL_INTERVAL_MS));
-        run = await runs.retrieve(handle.id);
-      }
-
-      if (!run.isCompleted) {
-        throw new Error(`Trigger.dev workflow timed out: ${handle.id}`);
-      }
-      if (!run.isSuccess || !run.output) {
-        throw new Error(run.error?.message || "Trigger.dev returned no result.");
-      }
-
-      return res.json({
-        ...(run.output as Record<string, unknown>),
-        analyzedMessage: messageText,
-      });
-    } catch (error) {
-      console.warn("Trigger.dev unavailable or slow; using local fallback.", error);
+    if (process.env.TRIGGER_SECRET_KEY) {
       try {
-        return res.json(await runLocalAnalysis(messageText, channel));
-      } catch (fallbackError) {
-        if (fallbackError instanceof AIScanUnavailableError) {
-          return res.status(503).json({
-            error: "AI scan unavailable",
-            code: fallbackError.code,
-            message: fallbackError.message,
-          });
+        const handle = await tasks.trigger("analyze-suspicious-message", {
+          message: messageText,
+          channel,
+        });
+
+        const deadline = Date.now() + WORKFLOW_TIMEOUT_MS;
+        let run = await runs.retrieve(handle.id);
+
+        while (!run.isCompleted && Date.now() < deadline) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, WORKFLOW_POLL_INTERVAL_MS),
+          );
+          run = await runs.retrieve(handle.id);
         }
-        throw fallbackError;
+
+        if (!run.isCompleted) {
+          throw new Error(`Trigger.dev workflow timed out: ${handle.id}`);
+        }
+        if (!run.isSuccess || !run.output) {
+          throw new Error(run.error?.message || "Trigger.dev returned no result.");
+        }
+
+        return res.json({
+          ...(run.output as Record<string, unknown>),
+          analyzedMessage: messageText,
+        });
+      } catch (error) {
+        console.warn(
+          "Trigger.dev unavailable or slow; using local fallback.",
+          error,
+        );
       }
+    }
+
+    try {
+      return res.json(await runLocalAnalysis(messageText, channel));
+    } catch (fallbackError) {
+      if (fallbackError instanceof AIScanUnavailableError) {
+        return res.status(503).json({
+          error: "AI scan unavailable",
+          code: fallbackError.code,
+          message: fallbackError.message,
+        });
+      }
+      throw fallbackError;
     }
   } catch (error) {
     console.error("Analysis failed:", error);
@@ -221,14 +231,28 @@ app.post("/api/analyze", async (req, res) => {
   }
 });
 
-const server = app.listen(PORT, () => {
+// Serve the built React frontend (web-ui/dist) in production
+const webDistDir = path.resolve(process.cwd(), "web-ui", "dist");
+const webIndexHtml = path.join(webDistDir, "index.html");
+
+if (fs.existsSync(webIndexHtml)) {
+  app.use(express.static(webDistDir));
+  app.use((req, res, next) => {
+    if (req.method !== "GET" || req.path.startsWith("/api/")) {
+      return next();
+    }
+    return res.sendFile(webIndexHtml);
+  });
+}
+
+const server = app.listen(PORT, "0.0.0.0", () => {
   if (requestedOcrProvider === "openai" && !process.env.OPENAI_API_KEY) {
     console.warn(
       "OCR_PROVIDER=openai but OPENAI_API_KEY is missing; using Tesseract.",
     );
   }
 
-  console.log(`AI Scam Shield API running at http://localhost:${PORT}`);
+  console.log(`AI Scam Shield API running on port ${PORT}`);
   console.log(`LLM provider: ${process.env.LLM_PROVIDER || "gemini"}`);
   console.log(`OCR provider: ${OCR_PROVIDER}`);
 });
